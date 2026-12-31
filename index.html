@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>가우시안 스플랫 뷰어</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14;color:#e2e8f0;font:13px/1.6 sans-serif}
+  canvas{display:block;width:100%;height:100%;touch-action:none}
+  #panel{position:fixed;left:12px;top:12px;max-width:calc(100vw - 48px);padding:10px 14px;border:1px solid #1e293b;border-radius:10px;background:rgba(11,15,20,.9)}
+  ul{margin:0;padding:0;list-style:none}
+  li{color:#64748b}
+  li::before{content:"○ "}
+  li.run{color:#facc15}  li.run::before{content:"… "}
+  li.ok{color:#86efac}   li.ok::before{content:"✓ "}
+  li.bad{color:#fca5a5}  li.bad::before{content:"✗ "}
+  #error{color:#fca5a5;white-space:pre-wrap}
+  button{margin:8px 4px 0 0;padding:5px 10px;border:1px solid #334155;border-radius:7px;background:#1e293b;color:inherit;cursor:pointer}
+  button:disabled{opacity:.4;cursor:default}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="panel">
+  <ul>
+    <li id="s-lib">라이브러리 불러오기</li>
+    <li id="s-renderer">렌더러 넣기</li>
+    <li id="s-fetch">파일 받기</li>
+    <li id="s-unpack">알갱이로 풀기</li>
+    <li id="s-fit">크기 재기</li>
+  </ul>
+  <div id="error"></div>
+  <button id="fit" disabled>화면에 맞추기</button><button id="start" disabled>촬영 시작 위치</button><button id="flip" disabled>위아래 뒤집기</button>
+</div>
+
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "@sparkjsdev/spark":"https://sparkjs.dev/releases/spark/2.4.0/spark.module.js"
+}}
+</script>
+<script type="module">
+// 보여 줄 파일 (index.html 과 같은 폴더)
+const SPLAT_FILE = "scene.sog";
+
+const $ = id => document.getElementById(id);
+let current = "s-lib";
+function begin(id) { current = id; $(id).className = "run"; }
+function done(id, text) { $(id).className = "ok"; if (text) $(id).textContent = text; }
+
+try {
+  begin("s-lib");
+  const THREE = await import("three");
+  const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
+  const { SparkRenderer, SplatMesh } = await import("@sparkjsdev/spark");
+  done("s-lib");
+
+  begin("s-renderer");
+  const canvas = $("c");
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+  renderer.setPixelRatio(1);                    // 내장 그래픽을 위해 화면 배율을 1로 둡니다
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b0f14);
+  // 장면에 넣지 않으면 화면이 까맣게 나옵니다. maxStdDev 를 줄이면 그리는 넓이가 줄어 빨라집니다
+  scene.add(new SparkRenderer({ renderer, maxStdDev: Math.sqrt(5) }));
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 1000);
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  const resize = () => {
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  };
+  addEventListener("resize", resize);
+  resize();
+  done("s-renderer");
+
+  begin("s-fetch");
+  const t0 = performance.now();
+  const res = await fetch(SPLAT_FILE);
+  if (!res.ok) throw new Error(`${SPLAT_FILE}: 서버 응답 ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const seconds = (performance.now() - t0) / 1000;
+  done("s-fetch", `파일 받기: ${SPLAT_FILE} ${(bytes.byteLength / 1e6).toFixed(1)}MB, ${seconds.toFixed(2)}초`);
+
+  begin("s-unpack");
+  // .sog 의 Spark 안쪽 형식 이름은 pcsogszip 입니다
+  const mesh = new SplatMesh({ fileBytes: bytes, fileType: "pcsogszip",
+                                lod: new URLSearchParams(location.search).has("lod") });
+  scene.add(mesh);
+  await mesh.initialized;
+  window.viewer = { mesh };                      // 콘솔에서 확인용
+  // ?lod 로 열면 알갱이가 LoD 쪽에 담기고, 개수에는 합쳐 만든 단계까지 들어갑니다
+  const lodCount = mesh.packedSplats?.lodSplats?.numSplats;
+  const count = mesh.packedSplats?.numSplats || lodCount;
+  if (!count) throw new Error("알갱이가 0개입니다");
+  done("s-unpack", `알갱이로 풀기: ${count.toLocaleString("ko-KR")}개${lodCount ? " (LoD 단계 포함)" : ""}`);
+
+  begin("s-fit");
+  // SplatMesh 는 Box3.setFromObject 로 잴 수 없어 Spark 의 함수를 씁니다
+  let local = mesh.getBoundingBox(true);
+  if (local.isEmpty() && lodCount) {             // ?lod 일 때는 LoD 알갱이의 중심으로 잽니다
+    local = new THREE.Box3();
+    mesh.packedSplats.lodSplats.forEachSplat((i, center) => local.expandByPoint(center));
+  }
+  if (local.isEmpty()) throw new Error("장면 크기를 재지 못했습니다");
+
+  function measure() {
+    mesh.updateMatrixWorld(true);
+    const box = local.clone().applyMatrix4(mesh.matrixWorld);
+    return { center: box.getCenter(new THREE.Vector3()), size: box.getSize(new THREE.Vector3()) };
+  }
+  function fit() {
+    const { center, size } = measure();
+    const radius = size.length() / 2;
+    const distance = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov) / 2) * 0.8;
+    controls.target.copy(center);
+    camera.position.copy(center).add(new THREE.Vector3(0.35, 0.35, 1).normalize().multiplyScalar(distance));
+    camera.near = radius / 1000;
+    camera.far = radius * 50;
+    camera.updateProjectionMatrix();
+    controls.update();
+    return size;
+  }
+  const size = fit();
+  done("s-fit", `크기 재기: ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}`);
+
+  $("fit").onclick = fit;
+  // 첫 카메라가 원점이고 -Z 를 바라봅니다 (변환할 때 y·z 를 뒤집었습니다)
+  $("start").onclick = () => { camera.position.set(0, 0, 0); controls.target.set(0, 0, -1); controls.update(); };
+  // x축으로 180도 돌리면 위아래가 뒤집힙니다
+  $("flip").onclick = () => { mesh.rotation.x = mesh.rotation.x ? 0 : Math.PI; fit(); };
+  for (const id of ["fit", "start", "flip"]) $(id).disabled = false;
+
+  renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+} catch (e) {
+  $(current).className = "bad";
+  $("error").textContent = String(e?.message ?? e);
+  throw e;
+}
+</script>
+</body>
+</html>
