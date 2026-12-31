@@ -1,0 +1,21 @@
+# 비밀값
+.env
+.env.*
+!.env.example
+
+# 로컬 설정
+.claude/settings.local.json
+
+# OS / 편집기
+Thumbs.db
+.DS_Store
+.vscode/
+
+# 의존성 / 빌드 결과
+node_modules/
+dist/
+__pycache__/
+
+# 3D 작업 백업 파일
+*.blend1
+*.blend2
