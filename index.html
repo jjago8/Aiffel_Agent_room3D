@@ -30,6 +30,7 @@
     <li id="s-fit">크기 재기</li>
   </ul>
   <div id="error"></div>
+  <div>다른 파일을 끌어다 놓으면 같은 시점에서 비교합니다</div>
   <button id="fit" disabled>화면에 맞추기</button><button id="start" disabled>촬영 시작 위치</button><button id="flip" disabled>위아래 뒤집기</button>
 </div>
 
@@ -86,7 +87,7 @@ try {
 
   begin("s-unpack");
   // .sog 의 Spark 안쪽 형식 이름은 pcsogszip 입니다
-  const mesh = new SplatMesh({ fileBytes: bytes, fileType: "pcsogszip",
+  let mesh = new SplatMesh({ fileBytes: bytes, fileType: "pcsogszip",
                                 lod: new URLSearchParams(location.search).has("lod") });
   scene.add(mesh);
   await mesh.initialized;
@@ -132,6 +133,45 @@ try {
   // x축으로 180도 돌리면 위아래가 뒤집힙니다
   $("flip").onclick = () => { mesh.rotation.x = mesh.rotation.x ? 0 : Math.PI; fit(); };
   for (const id of ["fit", "start", "flip"]) $(id).disabled = false;
+
+  // 파일을 끌어다 놓으면 시점은 그대로 두고 장면만 바꿔 비교합니다
+  const TYPES = { ply: "ply", sog: "pcsogszip", spz: "spz", splat: "splat", ksplat: "ksplat" };
+  let loading = false;
+  addEventListener("dragover", e => e.preventDefault());
+  addEventListener("drop", async e => {
+    e.preventDefault();
+    const file = e.dataTransfer.files[0];
+    if (!file || loading) return;
+    loading = true;
+    $("error").textContent = "";
+    try {
+      // .compressed.ply 는 마지막 확장자가 ply 라서 ply 로 읽힙니다
+      const fileType = TYPES[file.name.split(".").pop().toLowerCase()];
+      if (!fileType) throw new Error(`지원하지 않는 확장자입니다: ${file.name}`);
+      const t1 = performance.now();
+      const data = new Uint8Array(await file.arrayBuffer());
+      const readSec = (performance.now() - t1) / 1000;
+      done("s-fetch", `파일 받기: ${file.name} ${data.byteLength.toLocaleString("ko-KR")}바이트, ${readSec.toFixed(2)}초`);
+      begin("s-unpack");
+      const t2 = performance.now();
+      const next = new SplatMesh({ fileBytes: data, fileType });
+      await next.initialized;
+      const n = next.packedSplats?.numSplats;
+      if (!n) throw new Error("알갱이가 0개입니다");
+      next.rotation.copy(mesh.rotation);
+      scene.add(next);
+      scene.remove(mesh);
+      mesh.dispose();
+      mesh = next;
+      window.viewer = { mesh };
+      done("s-unpack", `알갱이로 풀기: ${n.toLocaleString("ko-KR")}개, ${((performance.now() - t2) / 1000).toFixed(2)}초`);
+    } catch (err) {
+      $(current).className = "bad";
+      $("error").textContent = String(err?.message ?? err);
+    } finally {
+      loading = false;
+    }
+  });
 
   renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
 } catch (e) {
